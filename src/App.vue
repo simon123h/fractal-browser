@@ -1,0 +1,443 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import type { MandelbrotRenderer, PaletteId, RenderStats, RendererBackend, Viewport } from './renderers/types'
+import { WebGPUMandelbrotRenderer } from './renderers/webgpu'
+import { WorkerPoolMandelbrotRenderer } from './renderers/workerPool'
+
+const DEFAULT_VIEWPORT: Viewport = {
+  centerX: -0.5,
+  centerY: 0,
+  scale: 2.6,
+  maxIter: 256,
+  palette: 'classic',
+}
+
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+const viewport = ref<Viewport>({ ...DEFAULT_VIEWPORT })
+const renderedViewport = ref<Viewport>({ ...DEFAULT_VIEWPORT })
+const autoIter = ref(true)
+const hudOpen = ref(true)
+const webgpuSupported = ref(false)
+const preferredBackend = ref<RendererBackend>('webgpu')
+const stats = ref<RenderStats>({
+  backend: 'workers',
+  lastFrameMs: 0,
+  width: 0,
+  height: 0,
+})
+
+let renderer: MandelbrotRenderer | null = null
+let rafId: number | null = null
+let renderPending = false
+let isRendering = false
+
+const zoomLevel = computed(() => {
+  const z = DEFAULT_VIEWPORT.scale / viewport.value.scale
+  return z >= 1e4 ? z.toExponential(2) : z.toFixed(1)
+})
+
+const canvasTransform = computed(() => {
+  const r = renderedViewport.value
+  const v = viewport.value
+  if (r.scale === v.scale && r.centerX === v.centerX && r.centerY === v.centerY) {
+    return 'none'
+  }
+  const h = window.innerHeight || 1
+  const s = r.scale / v.scale
+  const dx = ((r.centerX - v.centerX) / v.scale) * h
+  const dy = ((r.centerY - v.centerY) / v.scale) * h
+  return `translate3d(${dx}px, ${dy}px, 0) scale(${s})`
+})
+
+function computeAutoIter(scale: number): number {
+  const zoom = DEFAULT_VIEWPORT.scale / scale
+  const iter = Math.round(180 + Math.max(0, Math.log2(zoom)) * 45)
+  return Math.min(4096, Math.max(128, iter))
+}
+
+function scheduleRender() {
+  renderPending = true
+  if (rafId !== null) return
+  rafId = requestAnimationFrame(async () => {
+    rafId = null
+    if (!renderer || isRendering || !renderPending) return
+    renderPending = false
+    isRendering = true
+    const target = { ...viewport.value }
+    try {
+      const result = await renderer.render(target)
+      renderedViewport.value = target
+      stats.value = result
+    } finally {
+      isRendering = false
+      if (renderPending) {
+        scheduleRender()
+      }
+    }
+  })
+}
+
+async function initRenderer(backend: RendererBackend) {
+  const canvas = canvasRef.value
+  if (!canvas) return
+
+  renderer?.destroy()
+  renderer = null
+
+  if (backend === 'webgpu') {
+    const gpuRenderer = await WebGPUMandelbrotRenderer.create(canvas)
+    if (gpuRenderer) {
+      webgpuSupported.value = true
+      renderer = gpuRenderer
+    } else {
+      webgpuSupported.value = false
+      preferredBackend.value = 'workers'
+      renderer = new WorkerPoolMandelbrotRenderer(canvas)
+    }
+  } else {
+    renderer = new WorkerPoolMandelbrotRenderer(canvas)
+  }
+
+  handleResize()
+}
+
+function handleResize() {
+  const canvas = canvasRef.value
+  if (!canvas || !renderer) return
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const w = Math.floor(window.innerWidth * dpr)
+  const h = Math.floor(window.innerHeight * dpr)
+  renderer.resize(w, h)
+  scheduleRender()
+}
+
+// Pan & Zoom state
+let isDragging = false
+let lastX = 0
+let lastY = 0
+
+function onPointerDown(e: PointerEvent) {
+  if (e.button !== 0) return
+  isDragging = true
+  lastX = e.clientX
+  lastY = e.clientY
+  ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
+}
+
+function onPointerMove(e: PointerEvent) {
+  if (!isDragging) return
+  const dx = e.clientX - lastX
+  const dy = e.clientY - lastY
+  lastX = e.clientX
+  lastY = e.clientY
+
+  const h = window.innerHeight || 1
+  const worldPerPx = viewport.value.scale / h
+  viewport.value.centerX -= dx * worldPerPx
+  viewport.value.centerY -= dy * worldPerPx
+  scheduleRender()
+}
+
+function onPointerUp(e: PointerEvent) {
+  if (!isDragging) return
+  isDragging = false
+  ;(e.target as HTMLElement).releasePointerCapture(e.pointerId)
+}
+
+function zoomAt(clientX: number, clientY: number, factor: number) {
+  const rect = canvasRef.value?.getBoundingClientRect()
+  const left = rect?.left ?? 0
+  const top = rect?.top ?? 0
+  const w = rect?.width || window.innerWidth || 1
+  const h = rect?.height || window.innerHeight || 1
+  const aspect = w / h
+
+  const uvX = ((clientX - left) / w - 0.5) * aspect
+  const uvY = (clientY - top) / h - 0.5
+
+  const worldX = viewport.value.centerX + uvX * viewport.value.scale
+  const worldY = viewport.value.centerY + uvY * viewport.value.scale
+
+  const newScale = Math.min(10, Math.max(1e-14, viewport.value.scale * factor))
+  viewport.value.scale = newScale
+  viewport.value.centerX = worldX - uvX * newScale
+  viewport.value.centerY = worldY - uvY * newScale
+
+  if (autoIter.value) {
+    viewport.value.maxIter = computeAutoIter(newScale)
+  }
+  scheduleRender()
+}
+
+function onWheel(e: WheelEvent) {
+  e.preventDefault()
+  const factor = Math.exp(e.deltaY * 0.0015)
+  zoomAt(e.clientX, e.clientY, factor)
+}
+
+function onDblClick(e: MouseEvent) {
+  zoomAt(e.clientX, e.clientY, 0.4)
+}
+
+function resetView() {
+  viewport.value = {
+    ...DEFAULT_VIEWPORT,
+    palette: viewport.value.palette,
+  }
+  scheduleRender()
+}
+
+watch(
+  () => [viewport.value.maxIter, viewport.value.palette],
+  () => scheduleRender(),
+)
+
+watch(preferredBackend, (next) => {
+  initRenderer(next)
+})
+
+onMounted(() => {
+  initRenderer(preferredBackend.value)
+  window.addEventListener('resize', handleResize)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('resize', handleResize)
+  if (rafId !== null) cancelAnimationFrame(rafId)
+  renderer?.destroy()
+})
+
+const palettes: { id: PaletteId; label: string }[] = [
+  { id: 'classic', label: 'Classic' },
+  { id: 'inferno', label: 'Inferno' },
+  { id: 'viridis', label: 'Viridis' },
+  { id: 'electric', label: 'Electric' },
+  { id: 'grayscale', label: 'Grayscale' },
+]
+</script>
+
+<template>
+  <main class="viewport">
+    <canvas
+      ref="canvasRef"
+      class="canvas"
+      :style="{ transform: canvasTransform }"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerUp"
+      @wheel.passive="false"
+      @wheel="onWheel"
+      @dblclick="onDblClick"
+    />
+
+    <aside class="hud" :class="{ collapsed: !hudOpen }">
+      <div class="hud-header">
+        <span class="title">Mandelbrot</span>
+        <button class="icon-btn" @click="hudOpen = !hudOpen" :title="hudOpen ? 'Collapse' : 'Expand'">
+          {{ hudOpen ? '−' : '+' }}
+        </button>
+      </div>
+
+      <div v-if="hudOpen" class="hud-body">
+        <div class="stat-grid">
+          <span>Backend</span>
+          <span class="mono">{{ stats.backend === 'webgpu' ? 'WebGPU (f32×2)' : 'Web Workers (f64)' }}</span>
+          <span>Frame</span>
+          <span class="mono">{{ stats.lastFrameMs.toFixed(1) }} ms</span>
+          <span>Zoom</span>
+          <span class="mono">{{ zoomLevel }}×</span>
+          <span>Center</span>
+          <span class="mono">{{ viewport.centerX.toFixed(6) }}, {{ viewport.centerY.toFixed(6) }}i</span>
+        </div>
+
+        <label class="control">
+          <span>Palette</span>
+          <select v-model="viewport.palette">
+            <option v-for="p in palettes" :key="p.id" :value="p.id">{{ p.label }}</option>
+          </select>
+        </label>
+
+        <label class="control">
+          <span>Max Iterations ({{ viewport.maxIter }})</span>
+          <input
+            v-model.number="viewport.maxIter"
+            type="range"
+            min="64"
+            max="4096"
+            step="32"
+            :disabled="autoIter"
+          />
+        </label>
+
+        <label class="checkbox-row">
+          <input v-model="autoIter" type="checkbox" />
+          <span>Auto-adjust iterations on zoom</span>
+        </label>
+
+        <label v-if="webgpuSupported" class="control">
+          <span>Renderer</span>
+          <select v-model="preferredBackend">
+            <option value="webgpu">WebGPU</option>
+            <option value="workers">Web Workers</option>
+          </select>
+        </label>
+
+        <div class="actions">
+          <button class="btn" @click="resetView">Reset View</button>
+        </div>
+
+        <p class="hint">Drag to pan · Scroll or double-click to zoom</p>
+      </div>
+    </aside>
+  </main>
+</template>
+
+<style scoped>
+.viewport {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: #000;
+  user-select: none;
+}
+
+.canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.canvas:active {
+  cursor: grabbing;
+}
+
+.hud {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  width: 280px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(15, 17, 24, 0.78);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f0f2f8;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+}
+
+.hud.collapsed {
+  width: auto;
+}
+
+.hud-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.title {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.icon-btn {
+  background: rgba(255, 255, 255, 0.1);
+  border: none;
+  color: inherit;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.hud-body {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: #b8c0d4;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: right;
+  color: #e6ebf5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.control {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #cdd4e4;
+}
+
+.control select,
+.control input[type='range'] {
+  width: 100%;
+}
+
+.control select {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f0f2f8;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #cdd4e4;
+  cursor: pointer;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.btn {
+  flex: 1;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.hint {
+  margin: 0;
+  font-size: 11px;
+  color: #8f99b3;
+  text-align: center;
+}
+</style>

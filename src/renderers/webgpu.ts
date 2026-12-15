@@ -1,0 +1,316 @@
+/// <reference types="@webgpu/types" />
+import type { MandelbrotRenderer, PaletteId, RenderStats, Viewport } from './types'
+
+const PALETTE_INDEX: Record<PaletteId, number> = {
+  classic: 0,
+  inferno: 1,
+  viridis: 2,
+  electric: 3,
+  grayscale: 4,
+}
+
+const SHADER_WGSL = /* wgsl */ `
+struct Uniforms {
+  centerX: vec2<f32>,
+  centerY: vec2<f32>,
+  scale: vec2<f32>,
+  resolution: vec2<f32>,
+  maxIter: u32,
+  palette: u32,
+};
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+struct VertexOut {
+  @builtin(position) pos: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
+  // Full-screen triangle
+  var positions = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0),
+  );
+  var out: VertexOut;
+  out.pos = vec4<f32>(positions[idx], 0.0, 1.0);
+  return out;
+}
+
+// Double-float (hi, lo) arithmetic for deep zoom (~10^14) on f32-only GPUs
+fn two_sum(a: f32, b: f32) -> vec2<f32> {
+  let s = a + b;
+  let v = s - a;
+  let e = (a - (s - v)) + (b - v);
+  return vec2<f32>(s, e);
+}
+
+fn df_add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+  let s = two_sum(a.x, b.x);
+  let t = a.y + b.y;
+  let c = two_sum(s.x, s.y + t);
+  return c;
+}
+
+fn df_sub(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+  return df_add(a, vec2<f32>(-b.x, -b.y));
+}
+
+fn two_prod(a: f32, b: f32) -> vec2<f32> {
+  let p = a * b;
+  // Veltkamp split (12-bit) for exact f32 product error without fma
+  let c = 4097.0;
+  let a_c = c * a;
+  let a_hi = a_c - (a_c - a);
+  let a_lo = a - a_hi;
+  let b_c = c * b;
+  let b_hi = b_c - (b_c - b);
+  let b_lo = b - b_hi;
+  let err = ((a_hi * b_hi - p) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo;
+  return vec2<f32>(p, err);
+}
+
+fn df_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+  let p = two_prod(a.x, b.x);
+  let e = p.y + a.x * b.y + a.y * b.x;
+  return two_sum(p.x, e);
+}
+
+fn df_mul_f(a: vec2<f32>, b: f32) -> vec2<f32> {
+  let p = two_prod(a.x, b);
+  return two_sum(p.x, p.y + a.y * b);
+}
+
+fn palette_color(t: f32, id: u32) -> vec3<f32> {
+  let x = fract(t);
+  if (id == 1u) {
+    // Inferno-inspired
+    let c0 = vec3<f32>(0.02, 0.01, 0.08);
+    let c1 = vec3<f32>(0.45, 0.08, 0.42);
+    let c2 = vec3<f32>(0.90, 0.35, 0.12);
+    let c3 = vec3<f32>(0.98, 0.92, 0.55);
+    if (x < 0.33) { return mix(c0, c1, x / 0.33); }
+    if (x < 0.66) { return mix(c1, c2, (x - 0.33) / 0.33); }
+    return mix(c2, c3, (x - 0.66) / 0.34);
+  }
+  if (id == 2u) {
+    // Viridis-inspired
+    let c0 = vec3<f32>(0.26, 0.01, 0.33);
+    let c1 = vec3<f32>(0.18, 0.42, 0.56);
+    let c2 = vec3<f32>(0.21, 0.72, 0.47);
+    let c3 = vec3<f32>(0.99, 0.91, 0.15);
+    if (x < 0.33) { return mix(c0, c1, x / 0.33); }
+    if (x < 0.66) { return mix(c1, c2, (x - 0.33) / 0.33); }
+    return mix(c2, c3, (x - 0.66) / 0.34);
+  }
+  if (id == 3u) {
+    // Electric
+    return 0.5 + 0.5 * cos(6.2831853 * (x + vec3<f32>(0.0, 0.33, 0.67)));
+  }
+  if (id == 4u) {
+    // Grayscale
+    let v = 0.5 - 0.5 * cos(6.2831853 * x);
+    return vec3<f32>(v, v, v);
+  }
+  // Classic
+  return 0.5 + 0.5 * cos(6.2831853 * (x + vec3<f32>(0.0, 0.15, 0.35)));
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+  let aspect = u.resolution.x / max(u.resolution.y, 1.0);
+  let uv_x = (in.pos.x / u.resolution.x - 0.5) * aspect;
+  let uv_y = (in.pos.y / u.resolution.y - 0.5);
+
+  let cx = df_add(u.centerX, df_mul_f(u.scale, uv_x));
+  let cy = df_add(u.centerY, df_mul_f(u.scale, uv_y));
+
+  // Quick cardioid & period-2 bulb check (in f32, safe for interior)
+  let cx_f = cx.x + cx.y;
+  let cy_f = cy.x + cy.y;
+  let q = (cx_f - 0.25) * (cx_f - 0.25) + cy_f * cy_f;
+  if (q * (q + (cx_f - 0.25)) < 0.25 * cy_f * cy_f) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+  if ((cx_f + 1.0) * (cx_f + 1.0) + cy_f * cy_f < 0.0625) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+
+  var zx = vec2<f32>(0.0, 0.0);
+  var zy = vec2<f32>(0.0, 0.0);
+  var iter: u32 = 0u;
+  var mag2: f32 = 0.0;
+
+  for (var i: u32 = 0u; i < u.maxIter; i = i + 1u) {
+    let zx2 = df_mul(zx, zx);
+    let zy2 = df_mul(zy, zy);
+    mag2 = (zx2.x + zx2.y) + (zy2.x + zy2.y);
+    if (mag2 > 256.0) {
+      break;
+    }
+    let two_zx_zy = df_mul_f(df_mul(zx, zy), 2.0);
+    zx = df_add(df_sub(zx2, zy2), cx);
+    zy = df_add(two_zx_zy, cy);
+    iter = iter + 1u;
+  }
+
+  if (iter >= u.maxIter) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+
+  let smooth_iter = f32(iter) + 1.0 - log2(log2(max(mag2, 1.0001)) * 0.5);
+  let color = palette_color(smooth_iter * 0.025, u.palette);
+  return vec4<f32>(color, 1.0);
+}
+`
+
+function split64(val: number): [number, number] {
+  const hi = Math.fround(val)
+  const lo = Math.fround(val - hi)
+  return [hi, lo]
+}
+
+export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
+  readonly backend = 'webgpu' as const
+
+  private canvas: HTMLCanvasElement
+  private context: GPUCanvasContext
+  private device: GPUDevice
+  private pipeline: GPURenderPipeline
+  private uniformBuffer: GPUBuffer
+  private bindGroup: GPUBindGroup
+  private format: GPUTextureFormat
+  private width = 1
+  private height = 1
+
+  private constructor(
+    canvas: HTMLCanvasElement,
+    context: GPUCanvasContext,
+    device: GPUDevice,
+    format: GPUTextureFormat,
+  ) {
+    this.canvas = canvas
+    this.context = context
+    this.device = device
+    this.format = format
+
+    const shaderModule = device.createShaderModule({ code: SHADER_WGSL })
+
+    this.uniformBuffer = device.createBuffer({
+      size: 48, // 4x vec2<f32> (32) + 2x u32 (8) + 8 bytes padding
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+
+    const bindGroupLayout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    })
+
+    this.bindGroup = device.createBindGroup({
+      layout: bindGroupLayout,
+      entries: [{ binding: 0, resource: { buffer: this.uniformBuffer } }],
+    })
+
+    this.pipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
+      vertex: {
+        module: shaderModule,
+        entryPoint: 'vs_main',
+      },
+      fragment: {
+        module: shaderModule,
+        entryPoint: 'fs_main',
+        targets: [{ format }],
+      },
+      primitive: { topology: 'triangle-list' },
+    })
+  }
+
+  static async create(canvas: HTMLCanvasElement): Promise<WebGPUMandelbrotRenderer | null> {
+    if (!('gpu' in navigator) || !navigator.gpu) return null
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+    if (!adapter) return null
+    const device = await adapter.requestDevice()
+    const context = canvas.getContext('webgpu')
+    if (!context) return null
+
+    const format = navigator.gpu.getPreferredCanvasFormat()
+    context.configure({ device, format, alphaMode: 'opaque' })
+    return new WebGPUMandelbrotRenderer(canvas, context, device, format)
+  }
+
+  resize(width: number, height: number): void {
+    this.width = Math.max(1, Math.floor(width))
+    this.height = Math.max(1, Math.floor(height))
+    this.canvas.width = this.width
+    this.canvas.height = this.height
+    this.context.configure({
+      device: this.device,
+      format: this.format,
+      alphaMode: 'opaque',
+    })
+  }
+
+  async render(viewport: Viewport): Promise<RenderStats> {
+    const t0 = performance.now()
+
+    const buf = new ArrayBuffer(48)
+    const f32 = new Float32Array(buf)
+    const u32 = new Uint32Array(buf)
+
+    const [cxHi, cxLo] = split64(viewport.centerX)
+    const [cyHi, cyLo] = split64(viewport.centerY)
+    const [scHi, scLo] = split64(viewport.scale)
+
+    f32[0] = cxHi
+    f32[1] = cxLo
+    f32[2] = cyHi
+    f32[3] = cyLo
+    f32[4] = scHi
+    f32[5] = scLo
+    f32[6] = this.width
+    f32[7] = this.height
+    u32[8] = viewport.maxIter
+    u32[9] = PALETTE_INDEX[viewport.palette]
+
+    this.device.queue.writeBuffer(this.uniformBuffer, 0, buf)
+
+    const encoder = this.device.createCommandEncoder()
+    const view = this.context.getCurrentTexture().createView()
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view,
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    })
+    pass.setPipeline(this.pipeline)
+    pass.setBindGroup(0, this.bindGroup)
+    pass.draw(3)
+    pass.end()
+
+    this.device.queue.submit([encoder.finish()])
+    await this.device.queue.onSubmittedWorkDone()
+
+    return {
+      backend: 'webgpu',
+      lastFrameMs: performance.now() - t0,
+      width: this.width,
+      height: this.height,
+    }
+  }
+
+  destroy(): void {
+    this.uniformBuffer.destroy()
+    this.device.destroy()
+  }
+}

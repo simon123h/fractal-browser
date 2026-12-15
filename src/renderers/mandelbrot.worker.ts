@@ -1,0 +1,137 @@
+import type { PaletteId } from './types'
+
+export interface WorkerRequest {
+  jobId: number
+  width: number
+  height: number
+  startY: number
+  endY: number
+  centerX: number
+  centerY: number
+  scale: number
+  maxIter: number
+  palette: PaletteId
+}
+
+export interface WorkerResponse {
+  jobId: number
+  startY: number
+  endY: number
+  pixels: Uint8ClampedArray
+}
+
+function paletteColor(t: number, palette: PaletteId): [number, number, number] {
+  const x = t - Math.floor(t)
+  if (palette === 'inferno') {
+    const stops: [number, number, number][] = [
+      [5, 3, 20],
+      [115, 20, 107],
+      [230, 89, 31],
+      [250, 235, 140],
+    ]
+    const idx = x < 0.33 ? 0 : x < 0.66 ? 1 : 2
+    const local = idx === 0 ? x / 0.33 : idx === 1 ? (x - 0.33) / 0.33 : (x - 0.66) / 0.34
+    const a = stops[idx]!
+    const b = stops[idx + 1]!
+    return [
+      Math.round(a[0] + (b[0] - a[0]) * local),
+      Math.round(a[1] + (b[1] - a[1]) * local),
+      Math.round(a[2] + (b[2] - a[2]) * local),
+    ]
+  }
+  if (palette === 'viridis') {
+    const stops: [number, number, number][] = [
+      [66, 3, 84],
+      [46, 107, 143],
+      [54, 184, 120],
+      [252, 232, 38],
+    ]
+    const idx = x < 0.33 ? 0 : x < 0.66 ? 1 : 2
+    const local = idx === 0 ? x / 0.33 : idx === 1 ? (x - 0.33) / 0.33 : (x - 0.66) / 0.34
+    const a = stops[idx]!
+    const b = stops[idx + 1]!
+    return [
+      Math.round(a[0] + (b[0] - a[0]) * local),
+      Math.round(a[1] + (b[1] - a[1]) * local),
+      Math.round(a[2] + (b[2] - a[2]) * local),
+    ]
+  }
+  if (palette === 'electric') {
+    const tau = 6.283185307179586
+    return [
+      Math.round(255 * (0.5 + 0.5 * Math.cos(tau * x))),
+      Math.round(255 * (0.5 + 0.5 * Math.cos(tau * (x + 0.33)))),
+      Math.round(255 * (0.5 + 0.5 * Math.cos(tau * (x + 0.67)))),
+    ]
+  }
+  if (palette === 'grayscale') {
+    const v = Math.round(255 * (0.5 - 0.5 * Math.cos(6.283185307179586 * x)))
+    return [v, v, v]
+  }
+  // classic
+  const tau = 6.283185307179586
+  return [
+    Math.round(255 * (0.5 + 0.5 * Math.cos(tau * x))),
+    Math.round(255 * (0.5 + 0.5 * Math.cos(tau * (x + 0.15)))),
+    Math.round(255 * (0.5 + 0.5 * Math.cos(tau * (x + 0.35)))),
+  ]
+}
+
+self.onmessage = (e: MessageEvent<WorkerRequest>) => {
+  const { jobId, width, height, startY, endY, centerX, centerY, scale, maxIter, palette } = e.data
+  const rows = endY - startY
+  const pixels = new Uint8ClampedArray(width * rows * 4)
+  const aspect = width / Math.max(height, 1)
+
+  let offset = 0
+  for (let py = startY; py < endY; py++) {
+    const cy = centerY + (py / height - 0.5) * scale
+    for (let px = 0; px < width; px++) {
+      const cx = centerX + (px / width - 0.5) * aspect * scale
+
+      // Quick cardioid & period-2 bulb check
+      const q = (cx - 0.25) * (cx - 0.25) + cy * cy
+      if (q * (q + (cx - 0.25)) < 0.25 * cy * cy || (cx + 1) * (cx + 1) + cy * cy < 0.0625) {
+        pixels[offset] = 0
+        pixels[offset + 1] = 0
+        pixels[offset + 2] = 0
+        pixels[offset + 3] = 255
+        offset += 4
+        continue
+      }
+
+      let zx = 0
+      let zy = 0
+      let iter = 0
+      let mag2 = 0
+
+      while (iter < maxIter) {
+        const zx2 = zx * zx
+        const zy2 = zy * zy
+        mag2 = zx2 + zy2
+        if (mag2 > 256) break
+        zy = 2 * zx * zy + cy
+        zx = zx2 - zy2 + cx
+        iter++
+      }
+
+      if (iter >= maxIter) {
+        pixels[offset] = 0
+        pixels[offset + 1] = 0
+        pixels[offset + 2] = 0
+        pixels[offset + 3] = 255
+      } else {
+        const smooth = iter + 1 - Math.log2(Math.log2(Math.max(mag2, 1.0001)) * 0.5)
+        const [r, g, b] = paletteColor(smooth * 0.025, palette)
+        pixels[offset] = r
+        pixels[offset + 1] = g
+        pixels[offset + 2] = b
+        pixels[offset + 3] = 255
+      }
+      offset += 4
+    }
+  }
+
+  const response: WorkerResponse = { jobId, startY, endY, pixels }
+  self.postMessage(response, { transfer: [pixels.buffer] })
+}
