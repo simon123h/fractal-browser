@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computeReferenceOrbit, fixedToNumber, numberToFixed, rescaleFixed } from './renderers/bigfloat'
 import type { MandelbrotRenderer, PaletteId, RenderStats, RendererBackend, Viewport } from './renderers/types'
 import { WebGPUMandelbrotRenderer } from './renderers/webgpu'
 import { WorkerPoolMandelbrotRenderer } from './renderers/workerPool'
@@ -10,6 +11,19 @@ const DEFAULT_VIEWPORT: Viewport = {
   scale: 2.6,
   maxIter: 256,
   palette: 'classic',
+}
+
+let fracBits = 64
+let centerXFixed = numberToFixed(DEFAULT_VIEWPORT.centerX, fracBits)
+let centerYFixed = numberToFixed(DEFAULT_VIEWPORT.centerY, fracBits)
+
+function ensurePrecision(scale: number) {
+  const needed = Math.max(64, Math.ceil(-Math.log2(Math.max(scale, 1e-300))) + 64)
+  if (needed > fracBits) {
+    centerXFixed = rescaleFixed(centerXFixed, fracBits, needed)
+    centerYFixed = rescaleFixed(centerYFixed, fracBits, needed)
+    fracBits = needed
+  }
 }
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -63,7 +77,10 @@ function scheduleRender() {
     if (!renderer || isRendering || !renderPending) return
     renderPending = false
     isRendering = true
-    const target = { ...viewport.value }
+    const target: Viewport = { ...viewport.value }
+    if (target.scale < 1e-12) {
+      target.refOrbit = computeReferenceOrbit(centerXFixed, centerYFixed, fracBits, target.maxIter)
+    }
     try {
       const result = await renderer.render(target)
       renderedViewport.value = target
@@ -133,8 +150,12 @@ function onPointerMove(e: PointerEvent) {
 
   const h = window.innerHeight || 1
   const worldPerPx = viewport.value.scale / h
-  viewport.value.centerX -= dx * worldPerPx
-  viewport.value.centerY -= dy * worldPerPx
+  const deltaX = dx * worldPerPx
+  const deltaY = dy * worldPerPx
+  centerXFixed -= numberToFixed(deltaX, fracBits)
+  centerYFixed -= numberToFixed(deltaY, fracBits)
+  viewport.value.centerX = fixedToNumber(centerXFixed, fracBits)
+  viewport.value.centerY = fixedToNumber(centerYFixed, fracBits)
   scheduleRender()
 }
 
@@ -155,13 +176,17 @@ function zoomAt(clientX: number, clientY: number, factor: number) {
   const uvX = ((clientX - left) / w - 0.5) * aspect
   const uvY = (clientY - top) / h - 0.5
 
-  const worldX = viewport.value.centerX + uvX * viewport.value.scale
-  const worldY = viewport.value.centerY + uvY * viewport.value.scale
+  const oldScale = viewport.value.scale
+  const newScale = Math.min(10, Math.max(1e-300, oldScale * factor))
+  ensurePrecision(newScale)
 
-  const newScale = Math.min(10, Math.max(1e-14, viewport.value.scale * factor))
+  const shiftScale = oldScale - newScale
+  centerXFixed += numberToFixed(uvX * shiftScale, fracBits)
+  centerYFixed += numberToFixed(uvY * shiftScale, fracBits)
+
   viewport.value.scale = newScale
-  viewport.value.centerX = worldX - uvX * newScale
-  viewport.value.centerY = worldY - uvY * newScale
+  viewport.value.centerX = fixedToNumber(centerXFixed, fracBits)
+  viewport.value.centerY = fixedToNumber(centerYFixed, fracBits)
 
   if (autoIter.value) {
     viewport.value.maxIter = computeAutoIter(newScale)
@@ -169,10 +194,42 @@ function zoomAt(clientX: number, clientY: number, factor: number) {
   scheduleRender()
 }
 
+let zoomAnimId: number | null = null
+let pendingZoomLog = 0
+let zoomAnchorX = 0
+let zoomAnchorY = 0
+let lastZoomTime = 0
+
+function stepSmoothZoom(now: number) {
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastZoomTime) / 1000))
+  lastZoomTime = now
+
+  const t = 1 - Math.exp(-dt * 18)
+  const stepLog = pendingZoomLog * t
+  pendingZoomLog -= stepLog
+
+  zoomAt(zoomAnchorX, zoomAnchorY, Math.exp(stepLog))
+
+  if (Math.abs(pendingZoomLog) > 1e-4) {
+    zoomAnimId = requestAnimationFrame(stepSmoothZoom)
+  } else {
+    if (Math.abs(pendingZoomLog) > 0) {
+      zoomAt(zoomAnchorX, zoomAnchorY, Math.exp(pendingZoomLog))
+      pendingZoomLog = 0
+    }
+    zoomAnimId = null
+  }
+}
+
 function onWheel(e: WheelEvent) {
   e.preventDefault()
-  const factor = Math.exp(e.deltaY * 0.0015)
-  zoomAt(e.clientX, e.clientY, factor)
+  zoomAnchorX = e.clientX
+  zoomAnchorY = e.clientY
+  pendingZoomLog += e.deltaY * 0.0015
+  if (zoomAnimId === null) {
+    lastZoomTime = performance.now()
+    zoomAnimId = requestAnimationFrame(stepSmoothZoom)
+  }
 }
 
 function onDblClick(e: MouseEvent) {
@@ -180,6 +237,9 @@ function onDblClick(e: MouseEvent) {
 }
 
 function resetView() {
+  fracBits = 64
+  centerXFixed = numberToFixed(DEFAULT_VIEWPORT.centerX, fracBits)
+  centerYFixed = numberToFixed(DEFAULT_VIEWPORT.centerY, fracBits)
   viewport.value = {
     ...DEFAULT_VIEWPORT,
     palette: viewport.value.palette,
@@ -204,6 +264,7 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
   if (rafId !== null) cancelAnimationFrame(rafId)
+  if (zoomAnimId !== null) cancelAnimationFrame(zoomAnimId)
   renderer?.destroy()
 })
 
