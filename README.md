@@ -1,6 +1,6 @@
-# Mandelbrot
+# Fractal Browser
 
-Real-time, infinitely zoomable Mandelbrot set explorer running entirely in the browser, written in TypeScript with a Vue 3 front end.
+Real-time, infinitely zoomable fractal explorer running entirely in the browser, written in TypeScript with a Vue 3 front end.
 
 ## Rendering
 
