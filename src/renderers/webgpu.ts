@@ -17,9 +17,12 @@ struct Uniforms {
   resolution: vec2<f32>,
   maxIter: u32,
   palette: u32,
+  usePerturb: u32,
+  orbitLen: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var<storage, read> refOrbit: array<vec2<f32>>;
 
 struct VertexOut {
   @builtin(position) pos: vec4<f32>,
@@ -123,6 +126,42 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let uv_x = (in.pos.x / u.resolution.x - 0.5) * aspect;
   let uv_y = (in.pos.y / u.resolution.y - 0.5);
 
+  var iter: u32 = 0u;
+  var mag2: f32 = 0.0;
+
+  if (u.usePerturb == 1u) {
+    let dcx = uv_x;
+    let dcy = uv_y;
+    var dzx: f32 = 0.0;
+    var dzy: f32 = 0.0;
+    let sc = u.scale.x;
+    let limit = min(u.maxIter, u.orbitLen);
+
+    for (var i: u32 = 0u; i < limit; i = i + 1u) {
+      let ref_z = refOrbit[i];
+      let zx = ref_z.x + dzx * sc;
+      let zy = ref_z.y + dzy * sc;
+      mag2 = zx * zx + zy * zy;
+      if (mag2 > 256.0) {
+        break;
+      }
+      let dzx2 = dzx * dzx - dzy * dzy;
+      let dzy2 = 2.0 * dzx * dzy;
+      let new_dzx = 2.0 * (ref_z.x * dzx - ref_z.y * dzy) + sc * dzx2 + dcx;
+      let new_dzy = 2.0 * (ref_z.x * dzy + ref_z.y * dzx) + sc * dzy2 + dcy;
+      dzx = new_dzx;
+      dzy = new_dzy;
+      iter = iter + 1u;
+    }
+
+    if (iter >= u.maxIter || iter >= u.orbitLen) {
+      return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let smooth_iter = f32(iter) + 1.0 - log2(log2(max(mag2, 1.0001)) * 0.5);
+    let color = palette_color(smooth_iter * 0.025, u.palette);
+    return vec4<f32>(color, 1.0);
+  }
+
   let cx = df_add(u.centerX, df_mul_f(u.scale, uv_x));
   let cy = df_add(u.centerY, df_mul_f(u.scale, uv_y));
 
@@ -139,8 +178,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   var zx = vec2<f32>(0.0, 0.0);
   var zy = vec2<f32>(0.0, 0.0);
-  var iter: u32 = 0u;
-  var mag2: f32 = 0.0;
 
   for (var i: u32 = 0u; i < u.maxIter; i = i + 1u) {
     let zx2 = df_mul(zx, zx);
@@ -179,6 +216,7 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
   private device: GPUDevice
   private pipeline: GPURenderPipeline
   private uniformBuffer: GPUBuffer
+  private orbitBuffer: GPUBuffer
   private bindGroup: GPUBindGroup
   private format: GPUTextureFormat
   private width = 1
@@ -198,8 +236,14 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
     const shaderModule = device.createShaderModule({ code: SHADER_WGSL })
 
     this.uniformBuffer = device.createBuffer({
-      size: 48, // 4x vec2<f32> (32) + 2x u32 (8) + 8 bytes padding
+      size: 48, // 4x vec2<f32> (32) + 4x u32 (16)
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+
+    // Pre-allocate storage buffer for up to 4096 reference orbit points (vec2<f32> = 8 bytes)
+    this.orbitBuffer = device.createBuffer({
+      size: 4096 * 8,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     })
 
     const bindGroupLayout = device.createBindGroupLayout({
@@ -209,12 +253,20 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
           visibility: GPUShaderStage.FRAGMENT,
           buffer: { type: 'uniform' },
         },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.FRAGMENT,
+          buffer: { type: 'read-only-storage' },
+        },
       ],
     })
 
     this.bindGroup = device.createBindGroup({
       layout: bindGroupLayout,
-      entries: [{ binding: 0, resource: { buffer: this.uniformBuffer } }],
+      entries: [
+        { binding: 0, resource: { buffer: this.uniformBuffer } },
+        { binding: 1, resource: { buffer: this.orbitBuffer } },
+      ],
     })
 
     this.pipeline = device.createRenderPipeline({
@@ -278,8 +330,14 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
     f32[7] = this.height
     u32[8] = viewport.maxIter
     u32[9] = PALETTE_INDEX[viewport.palette]
+    u32[10] = viewport.refOrbit ? 1 : 0
+    u32[11] = viewport.refOrbit ? viewport.refOrbit.length : 0
 
     this.device.queue.writeBuffer(this.uniformBuffer, 0, buf)
+    if (viewport.refOrbit) {
+      const byteLen = Math.min(viewport.refOrbit.length * 8, 4096 * 8)
+      this.device.queue.writeBuffer(this.orbitBuffer, 0, viewport.refOrbit.data.buffer, 0, byteLen)
+    }
 
     const encoder = this.device.createCommandEncoder()
     const view = this.context.getCurrentTexture().createView()
@@ -311,6 +369,7 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
 
   destroy(): void {
     this.uniformBuffer.destroy()
+    this.orbitBuffer.destroy()
     this.device.destroy()
   }
 }
