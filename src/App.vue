@@ -290,9 +290,13 @@ watch(
   () => scheduleRender(),
 )
 
-watch(preferredBackend, (next) => {
-  initRenderer(next)
-})
+watch(
+  preferredBackend,
+  (next) => {
+    initRenderer(next)
+  },
+  { flush: 'post' },
+)
 
 onMounted(() => {
   initRenderer(preferredBackend.value)
