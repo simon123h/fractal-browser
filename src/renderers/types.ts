@@ -1,6 +1,6 @@
 import type { ReferenceOrbit } from './bigfloat'
 
-export type FractalId = 'mandelbrot' | 'burning-ship' | 'tricorn' | 'julia' | 'celtic'
+export type FractalId = 'mandelbrot' | 'burning-ship' | 'tricorn' | 'julia' | 'celtic' | 'sierpinski'
 
 export type PaletteId = 'classic' | 'inferno' | 'viridis' | 'electric' | 'grayscale'
 

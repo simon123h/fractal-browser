@@ -11,6 +11,7 @@ const FRACTAL_DEFAULTS: Record<FractalId, { centerX: number; centerY: number; sc
   tricorn: { centerX: -0.2, centerY: 0, scale: 3.0 },
   julia: { centerX: 0, centerY: 0, scale: 3.0 },
   celtic: { centerX: -0.4, centerY: 0, scale: 3.0 },
+  sierpinski: { centerX: 0, centerY: 0, scale: 1.2 },
 }
 
 const DEFAULT_VIEWPORT: Viewport = {
@@ -311,6 +312,7 @@ const fractals: { id: FractalId; label: string }[] = [
   { id: 'tricorn', label: 'Tricorn' },
   { id: 'julia', label: 'Julia Set' },
   { id: 'celtic', label: 'Celtic' },
+  { id: 'sierpinski', label: 'Sierpiński Triangle' },
 ]
 
 const palettes: { id: PaletteId; label: string }[] = [

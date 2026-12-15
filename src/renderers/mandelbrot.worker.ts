@@ -142,6 +142,58 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
         continue
       }
 
+      if (fractal === 'sierpinski') {
+        const px = cx + 0.5
+        const py = 0.4330127 - cy
+        let sv = py / 0.8660254
+        let su = px - 0.5 * sv
+        let sw = 1 - su - sv
+        if (su < 0 || sv < 0 || sw < 0) {
+          pixels[offset] = 5
+          pixels[offset + 1] = 5
+          pixels[offset + 2] = 10
+          pixels[offset + 3] = 255
+          offset += 4
+          continue
+        }
+        const levels = Math.min(maxIter, 52)
+        let hole = false
+        for (let i = 0; i < levels; i++) {
+          if (su < 0.5 && sv < 0.5 && sw < 0.5) {
+            hole = true
+            iter = i + 1
+            break
+          }
+          if (su >= 0.5) {
+            su = 2 * (su - 0.5)
+            sv = 2 * sv
+            sw = 2 * sw
+          } else if (sv >= 0.5) {
+            sv = 2 * (sv - 0.5)
+            su = 2 * su
+            sw = 2 * sw
+          } else {
+            sw = 2 * (sw - 0.5)
+            su = 2 * su
+            sv = 2 * sv
+          }
+        }
+        if (!hole) {
+          pixels[offset] = 242
+          pixels[offset + 1] = 242
+          pixels[offset + 2] = 250
+          pixels[offset + 3] = 255
+        } else {
+          const [r, g, b] = paletteColor(iter * 0.12, palette)
+          pixels[offset] = r
+          pixels[offset + 1] = g
+          pixels[offset + 2] = b
+          pixels[offset + 3] = 255
+        }
+        offset += 4
+        continue
+      }
+
       // Quick cardioid & period-2 bulb check (Mandelbrot only)
       if (fractal === 'mandelbrot') {
         const q = (cx - 0.25) * (cx - 0.25) + cy * cy

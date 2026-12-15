@@ -8,6 +8,7 @@ const FRACTAL_INDEX: Record<FractalId, number> = {
   tricorn: 2,
   julia: 3,
   celtic: 4,
+  sierpinski: 5,
 }
 
 const PALETTE_INDEX: Record<PaletteId, number> = {
@@ -199,6 +200,44 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   let cx = df_add(u.centerX, df_mul_f(u.scale, uv_x));
   let cy = df_add(u.centerY, df_mul_f(u.scale, uv_y));
+
+  if (u.fractal == 5u) {
+    let px = (cx.x + cx.y) + 0.5;
+    let py = 0.4330127 - (cy.x + cy.y);
+    var sv = py / 0.8660254;
+    var su = px - 0.5 * sv;
+    var sw = 1.0 - su - sv;
+    if (su < 0.0 || sv < 0.0 || sw < 0.0) {
+      return vec4<f32>(0.02, 0.02, 0.04, 1.0);
+    }
+    let levels = min(u.maxIter, 48u);
+    var hole = false;
+    for (var i: u32 = 0u; i < levels; i = i + 1u) {
+      if (su < 0.5 && sv < 0.5 && sw < 0.5) {
+        hole = true;
+        iter = i + 1u;
+        break;
+      }
+      if (su >= 0.5) {
+        su = 2.0 * (su - 0.5);
+        sv = 2.0 * sv;
+        sw = 2.0 * sw;
+      } else if (sv >= 0.5) {
+        sv = 2.0 * (sv - 0.5);
+        su = 2.0 * su;
+        sw = 2.0 * sw;
+      } else {
+        sw = 2.0 * (sw - 0.5);
+        su = 2.0 * su;
+        sv = 2.0 * sv;
+      }
+    }
+    if (!hole) {
+      return vec4<f32>(0.95, 0.95, 0.98, 1.0);
+    }
+    let color = palette_color(f32(iter) * 0.12, u.palette);
+    return vec4<f32>(color, 1.0);
+  }
 
   // Quick cardioid & period-2 bulb check (Mandelbrot only)
   if (u.fractal == 0u) {
