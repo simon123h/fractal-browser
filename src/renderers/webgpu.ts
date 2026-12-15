@@ -130,8 +130,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   var mag2: f32 = 0.0;
 
   if (u.usePerturb == 1u) {
-    let dcx = uv_x;
-    let dcy = uv_y;
+    let dcx = uv_x - u.centerX.x;
+    let dcy = uv_y - u.centerY.x;
     var dzx: f32 = 0.0;
     var dzy: f32 = 0.0;
     let sc = u.scale.x;
@@ -322,8 +322,8 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
     const f32 = new Float32Array(buf)
     const u32 = new Uint32Array(buf)
 
-    const [cxHi, cxLo] = split64(viewport.centerX)
-    const [cyHi, cyLo] = split64(viewport.centerY)
+    const [cxHi, cxLo] = viewport.refOrbit ? [viewport.refOrbit.offsetX, 0] : split64(viewport.centerX)
+    const [cyHi, cyLo] = viewport.refOrbit ? [viewport.refOrbit.offsetY, 0] : split64(viewport.centerY)
     const [scHi, scLo] = split64(viewport.scale)
 
     f32[0] = cxHi

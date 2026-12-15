@@ -44,6 +44,9 @@ export interface ReferenceOrbit {
   data: Float32Array
   /** Number of valid iterations before escape (up to maxIter) */
   length: number
+  /** Normalized offset from viewport center in scale units */
+  offsetX: number
+  offsetY: number
 }
 
 export function computeReferenceOrbit(
@@ -51,6 +54,8 @@ export function computeReferenceOrbit(
   cy: bigint,
   fracBits: number,
   maxIter: number,
+  offsetX = 0,
+  offsetY = 0,
 ): ReferenceOrbit {
   const data = new Float32Array(maxIter * 2)
   const four = 4n << BigInt(fracBits)
@@ -77,5 +82,38 @@ export function computeReferenceOrbit(
     zy = twoZxZy + cy
   }
 
-  return { data, length: len }
+  return { data, length: len, offsetX, offsetY }
+}
+
+const PROBE_OFFSETS: [number, number][] = [
+  [-0.25, -0.25],
+  [0.25, -0.25],
+  [-0.25, 0.25],
+  [0.25, 0.25],
+  [0, -0.25],
+  [0, 0.25],
+  [-0.25, 0],
+  [0.25, 0],
+]
+
+export function findBestReferenceOrbit(
+  cx: bigint,
+  cy: bigint,
+  fracBits: number,
+  scale: number,
+  maxIter: number,
+): ReferenceOrbit {
+  let best = computeReferenceOrbit(cx, cy, fracBits, maxIter, 0, 0)
+  if (best.length >= maxIter) return best
+
+  for (const [ox, oy] of PROBE_OFFSETS) {
+    const pcx = cx + numberToFixed(ox * scale, fracBits)
+    const pcy = cy + numberToFixed(oy * scale, fracBits)
+    const candidate = computeReferenceOrbit(pcx, pcy, fracBits, maxIter, ox, oy)
+    if (candidate.length > best.length) {
+      best = candidate
+      if (best.length >= maxIter) break
+    }
+  }
+  return best
 }

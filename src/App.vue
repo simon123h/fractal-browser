@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { computeReferenceOrbit, fixedToNumber, numberToFixed, rescaleFixed } from './renderers/bigfloat'
+import { findBestReferenceOrbit, fixedToNumber, numberToFixed, rescaleFixed } from './renderers/bigfloat'
 import type { MandelbrotRenderer, PaletteId, RenderStats, RendererBackend, Viewport } from './renderers/types'
 import { WebGPUMandelbrotRenderer } from './renderers/webgpu'
 import { WorkerPoolMandelbrotRenderer } from './renderers/workerPool'
@@ -92,7 +92,7 @@ function scheduleRender() {
     const targetCy = centerYFixed
     const targetFracBits = fracBits
     if (target.scale < 1e-4) {
-      target.refOrbit = computeReferenceOrbit(targetCx, targetCy, targetFracBits, target.maxIter)
+      target.refOrbit = findBestReferenceOrbit(targetCx, targetCy, targetFracBits, target.scale, target.maxIter)
     }
     try {
       const result = await renderer.render(target)
