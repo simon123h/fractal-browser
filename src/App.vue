@@ -54,6 +54,9 @@ const zoomLevel = computed(() => {
 })
 
 const canvasTransform = computed(() => {
+  if (stats.value.backend === 'webgpu') {
+    return 'none'
+  }
   const r = renderedViewport.value
   const v = viewport.value
   if (r.scale === v.scale && renderedCenterXFixed === centerXFixed && renderedCenterYFixed === centerYFixed) {
