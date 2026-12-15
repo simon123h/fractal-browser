@@ -1,4 +1,5 @@
 /// <reference types="@webgpu/types" />
+import { computeReferenceOrbit, numberToFixed } from './bigfloat'
 import type { MandelbrotRenderer, PaletteId, RenderStats, Viewport } from './types'
 
 const PALETTE_INDEX: Record<PaletteId, number> = {
@@ -23,6 +24,7 @@ struct Uniforms {
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var<uniform> refOrbit: array<vec4<f32>, 2048>;
+@group(0) @binding(2) var<storage, read_write> glitch: array<atomic<u32>, 3>;
 
 struct VertexOut {
   @builtin(position) pos: vec4<f32>,
@@ -137,16 +139,22 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let sc = u.scale.x;
     let limit = min(u.maxIter, u.orbitLen);
 
+    var glitched = false;
     for (var i: u32 = 0u; i < limit; i = i + 1u) {
       let packed = refOrbit[i >> 1u];
       let ref_z = select(packed.xy, packed.zw, (i & 1u) == 1u);
+      let ref_mag2 = ref_z.x * ref_z.x + ref_z.y * ref_z.y;
       let dz_mag2 = dzx * dzx + dzy * dzy;
       if (sc > 0.0) {
         let zx = ref_z.x + dzx * sc;
         let zy = ref_z.y + dzy * sc;
         mag2 = zx * zx + zy * zy;
+        if (ref_mag2 > 1e-12 && mag2 < 1e-6 * ref_mag2) {
+          glitched = true;
+          break;
+        }
       } else {
-        mag2 = ref_z.x * ref_z.x + ref_z.y * ref_z.y;
+        mag2 = ref_mag2;
       }
       if (mag2 > 256.0 || dz_mag2 > 1e12) {
         mag2 = max(mag2, 256.0);
@@ -161,7 +169,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
       iter = iter + 1u;
     }
 
-    if (iter >= u.maxIter || iter >= u.orbitLen) {
+    if (glitched || (iter >= u.orbitLen && u.orbitLen < u.maxIter)) {
+      if (atomicCompareExchangeWeak(&glitch[0], 0u, 1u).exchanged) {
+        atomicStore(&glitch[1], bitcast<u32>(uv_x));
+        atomicStore(&glitch[2], bitcast<u32>(uv_y));
+      }
+      return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+
+    if (iter >= u.maxIter) {
       return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let smooth_iter = f32(iter) + 1.0 - log2(log2(max(mag2, 1.0001)) * 0.5);
@@ -222,8 +238,11 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
   private context: GPUCanvasContext
   private device: GPUDevice
   private pipeline: GPURenderPipeline
+  private blendPipeline: GPURenderPipeline
   private uniformBuffer: GPUBuffer
   private orbitBuffer: GPUBuffer
+  private glitchBuffer: GPUBuffer
+  private glitchReadBuffer: GPUBuffer
   private bindGroup: GPUBindGroup
   private format: GPUTextureFormat
   private width = 1
@@ -253,6 +272,16 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     })
 
+    // 12-byte glitch counter + sample (uv_x, uv_y)
+    this.glitchBuffer = device.createBuffer({
+      size: 12,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    })
+    this.glitchReadBuffer = device.createBuffer({
+      size: 12,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    })
+
     const bindGroupLayout = device.createBindGroupLayout({
       entries: [
         {
@@ -265,6 +294,11 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
           visibility: GPUShaderStage.FRAGMENT,
           buffer: { type: 'uniform' },
         },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.FRAGMENT,
+          buffer: { type: 'storage' },
+        },
       ],
     })
 
@@ -273,11 +307,14 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
       entries: [
         { binding: 0, resource: { buffer: this.uniformBuffer } },
         { binding: 1, resource: { buffer: this.orbitBuffer } },
+        { binding: 2, resource: { buffer: this.glitchBuffer } },
       ],
     })
 
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] })
+
     this.pipeline = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
+      layout: pipelineLayout,
       vertex: {
         module: shaderModule,
         entryPoint: 'vs_main',
@@ -286,6 +323,28 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
         module: shaderModule,
         entryPoint: 'fs_main',
         targets: [{ format }],
+      },
+      primitive: { topology: 'triangle-list' },
+    })
+
+    this.blendPipeline = device.createRenderPipeline({
+      layout: pipelineLayout,
+      vertex: {
+        module: shaderModule,
+        entryPoint: 'vs_main',
+      },
+      fragment: {
+        module: shaderModule,
+        entryPoint: 'fs_main',
+        targets: [
+          {
+            format,
+            blend: {
+              color: { srcFactor: 'one-minus-dst-alpha', dstFactor: 'dst-alpha', operation: 'add' },
+              alpha: { srcFactor: 'one-minus-dst-alpha', dstFactor: 'dst-alpha', operation: 'add' },
+            },
+          },
+        ],
       },
       primitive: { topology: 'triangle-list' },
     })
@@ -346,13 +405,17 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
       this.device.queue.writeBuffer(this.orbitBuffer, 0, viewport.refOrbit.data.buffer, 0, byteLen)
     }
 
+    const zeroGlitch = new Uint32Array([0, 0, 0])
+    this.device.queue.writeBuffer(this.glitchBuffer, 0, zeroGlitch)
+
     const encoder = this.device.createCommandEncoder()
-    const view = this.context.getCurrentTexture().createView()
+    const texture = this.context.getCurrentTexture()
+    const view = texture.createView()
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {
           view,
-          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
           loadOp: 'clear',
           storeOp: 'store',
         },
@@ -363,8 +426,63 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
     pass.draw(3)
     pass.end()
 
+    if (viewport.refOrbit) {
+      encoder.copyBufferToBuffer(this.glitchBuffer, 0, this.glitchReadBuffer, 0, 12)
+    }
+
     this.device.queue.submit([encoder.finish()])
     await this.device.queue.onSubmittedWorkDone()
+
+    // Up to 2 secondary glitch-repair passes
+    if (viewport.refOrbit) {
+      for (let extraPass = 0; extraPass < 2; extraPass++) {
+        await this.glitchReadBuffer.mapAsync(GPUMapMode.READ)
+        const mapped = new Uint32Array(this.glitchReadBuffer.getMappedRange())
+        const hasGlitch = mapped[0] !== 0
+        const f32View = new Float32Array(mapped.buffer)
+        const glitchUvX = f32View[1]!
+        const glitchUvY = f32View[2]!
+        this.glitchReadBuffer.unmap()
+
+        if (!hasGlitch) break
+
+        const fracBits = Math.max(64, Math.ceil(-Math.log2(Math.max(viewport.scale, 1e-300))) + 64)
+        const pcx = numberToFixed(viewport.centerX, fracBits) + numberToFixed(glitchUvX * viewport.scale, fracBits)
+        const pcy = numberToFixed(viewport.centerY, fracBits) + numberToFixed(glitchUvY * viewport.scale, fracBits)
+        const secondaryOrbit = computeReferenceOrbit(pcx, pcy, fracBits, viewport.maxIter, glitchUvX, glitchUvY)
+
+        f32[0] = secondaryOrbit.offsetX
+        f32[2] = secondaryOrbit.offsetY
+        u32[11] = secondaryOrbit.length
+        this.device.queue.writeBuffer(this.uniformBuffer, 0, buf)
+        this.device.queue.writeBuffer(
+          this.orbitBuffer,
+          0,
+          secondaryOrbit.data.buffer,
+          0,
+          Math.min(secondaryOrbit.length * 8, 4096 * 8),
+        )
+        this.device.queue.writeBuffer(this.glitchBuffer, 0, zeroGlitch)
+
+        const enc2 = this.device.createCommandEncoder()
+        const pass2 = enc2.beginRenderPass({
+          colorAttachments: [
+            {
+              view: this.context.getCurrentTexture().createView(),
+              loadOp: 'load',
+              storeOp: 'store',
+            },
+          ],
+        })
+        pass2.setPipeline(this.blendPipeline)
+        pass2.setBindGroup(0, this.bindGroup)
+        pass2.draw(3)
+        pass2.end()
+        enc2.copyBufferToBuffer(this.glitchBuffer, 0, this.glitchReadBuffer, 0, 12)
+        this.device.queue.submit([enc2.finish()])
+        await this.device.queue.onSubmittedWorkDone()
+      }
+    }
 
     return {
       backend: 'webgpu',
@@ -377,6 +495,8 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
   destroy(): void {
     this.uniformBuffer.destroy()
     this.orbitBuffer.destroy()
+    this.glitchBuffer.destroy()
+    this.glitchReadBuffer.destroy()
     this.device.destroy()
   }
 }
