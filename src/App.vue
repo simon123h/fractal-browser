@@ -34,6 +34,7 @@ const viewport = ref<Viewport>({ ...DEFAULT_VIEWPORT })
 const renderedViewport = ref<Viewport>({ ...DEFAULT_VIEWPORT })
 const autoIter = ref(true)
 const hudOpen = ref(true)
+const isComputing = ref(false)
 const webgpuSupported = ref(false)
 const preferredBackend = ref<RendererBackend>('webgpu')
 const stats = ref<RenderStats>({
@@ -85,6 +86,7 @@ function scheduleRender() {
     if (!renderer || isRendering || !renderPending) return
     renderPending = false
     isRendering = true
+    isComputing.value = true
     const target: Viewport = { ...viewport.value }
     const targetCx = centerXFixed
     const targetCy = centerYFixed
@@ -101,6 +103,7 @@ function scheduleRender() {
       stats.value = result
     } finally {
       isRendering = false
+      isComputing.value = renderPending
       if (renderPending) {
         scheduleRender()
       }
@@ -311,7 +314,13 @@ const palettes: { id: PaletteId; label: string }[] = [
 
     <aside class="hud" :class="{ collapsed: !hudOpen }">
       <div class="hud-header">
-        <span class="title">Mandelbrot</span>
+        <div class="title-row">
+          <span class="title">Mandelbrot</span>
+          <span class="status-badge" :class="{ computing: isComputing }">
+            <span class="status-dot" />
+            {{ isComputing ? 'Computing' : 'Ready' }}
+          </span>
+        </div>
         <button class="icon-btn" @click="hudOpen = !hudOpen" :title="hudOpen ? 'Collapse' : 'Expand'">
           {{ hudOpen ? '−' : '+' }}
         </button>
@@ -424,6 +433,44 @@ const palettes: { id: PaletteId; label: string }[] = [
 .title {
   font-weight: 600;
   letter-spacing: 0.02em;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #8fe3a8;
+  background: rgba(143, 227, 168, 0.12);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.status-badge.computing {
+  color: #ffd166;
+  background: rgba(255, 209, 102, 0.14);
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.status-badge.computing .status-dot {
+  animation: pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
 }
 
 .icon-btn {
