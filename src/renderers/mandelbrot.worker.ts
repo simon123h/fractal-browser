@@ -11,6 +11,8 @@ export interface WorkerRequest {
   scale: number
   maxIter: number
   palette: PaletteId
+  refOrbitData?: Float32Array
+  refOrbitLen?: number
 }
 
 export interface WorkerResponse {
@@ -78,16 +80,66 @@ function paletteColor(t: number, palette: PaletteId): [number, number, number] {
 }
 
 self.onmessage = (e: MessageEvent<WorkerRequest>) => {
-  const { jobId, width, height, startY, endY, centerX, centerY, scale, maxIter, palette } = e.data
+  const { jobId, width, height, startY, endY, centerX, centerY, scale, maxIter, palette, refOrbitData, refOrbitLen } = e.data
   const rows = endY - startY
   const pixels = new Uint8ClampedArray(width * rows * 4)
   const aspect = width / Math.max(height, 1)
+  const usePerturb = Boolean(refOrbitData && refOrbitLen && refOrbitLen > 0)
 
   let offset = 0
   for (let py = startY; py < endY; py++) {
-    const cy = centerY + (py / height - 0.5) * scale
+    const uvY = py / height - 0.5
+    const cy = centerY + uvY * scale
     for (let px = 0; px < width; px++) {
-      const cx = centerX + (px / width - 0.5) * aspect * scale
+      const uvX = (px / width - 0.5) * aspect
+      const cx = centerX + uvX * scale
+
+      let iter = 0
+      let mag2 = 0
+
+      if (usePerturb && refOrbitData && refOrbitLen) {
+        const dcx = uvX
+        const dcy = uvY
+        let dzx = 0
+        let dzy = 0
+        const limit = Math.min(maxIter, refOrbitLen)
+
+        while (iter < limit) {
+          const rx = refOrbitData[iter * 2]!
+          const ry = refOrbitData[iter * 2 + 1]!
+          const dzMag2 = dzx * dzx + dzy * dzy
+          const zx = rx + dzx * scale
+          const zy = ry + dzy * scale
+          mag2 = zx * zx + zy * zy
+          if (mag2 > 256 || dzMag2 > 1e12) {
+            mag2 = Math.max(mag2, 256)
+            break
+          }
+          const dzx2 = dzx * dzx - dzy * dzy
+          const dzy2 = 2 * dzx * dzy
+          const newDzx = 2 * (rx * dzx - ry * dzy) + scale * dzx2 + dcx
+          const newDzy = 2 * (rx * dzy + ry * dzx) + scale * dzy2 + dcy
+          dzx = newDzx
+          dzy = newDzy
+          iter++
+        }
+
+        if (iter >= maxIter || iter >= refOrbitLen) {
+          pixels[offset] = 0
+          pixels[offset + 1] = 0
+          pixels[offset + 2] = 0
+          pixels[offset + 3] = 255
+        } else {
+          const smooth = iter + 1 - Math.log2(Math.log2(Math.max(mag2, 1.0001)) * 0.5)
+          const [r, g, b] = paletteColor(smooth * 0.025, palette)
+          pixels[offset] = r
+          pixels[offset + 1] = g
+          pixels[offset + 2] = b
+          pixels[offset + 3] = 255
+        }
+        offset += 4
+        continue
+      }
 
       // Quick cardioid & period-2 bulb check
       const q = (cx - 0.25) * (cx - 0.25) + cy * cy
@@ -102,8 +154,6 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
 
       let zx = 0
       let zy = 0
-      let iter = 0
-      let mag2 = 0
 
       while (iter < maxIter) {
         const zx2 = zx * zx

@@ -89,6 +89,8 @@ export class WorkerPoolMandelbrotRenderer implements MandelbrotRenderer {
           scale: viewport.scale,
           maxIter: viewport.maxIter,
           palette: viewport.palette,
+          refOrbitData: viewport.refOrbit?.data,
+          refOrbitLen: viewport.refOrbit?.length,
         }
         worker.postMessage(req)
       }
