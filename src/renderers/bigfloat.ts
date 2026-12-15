@@ -7,16 +7,12 @@ export function numberToFixed(x: number, fracBits: number): bigint {
   if (x === 0) return 0n
   const sign = x < 0 ? -1n : 1n
   const abs = Math.abs(x)
-  // Split into integer and fractional parts
-  const intPart = Math.floor(abs)
-  const fracPart = abs - intPart
-  // 53 bits of precision from IEEE-754 double
-  const scale53 = 2 ** 53
-  const frac53 = BigInt(Math.round(fracPart * scale53))
-  const shift = BigInt(fracBits)
-  const intScaled = BigInt(intPart) << shift
-  const fracScaled = fracBits >= 53 ? frac53 << BigInt(fracBits - 53) : frac53 >> BigInt(53 - fracBits)
-  return sign * (intScaled + fracScaled)
+  const exp = Math.floor(Math.log2(abs))
+  // Scale abs into [2^52, 2^53) so all 53 mantissa bits are preserved as an integer
+  const mantissa = BigInt(Math.round(abs * 2 ** (52 - exp)))
+  const shift = fracBits + exp - 52
+  const scaled = shift >= 0 ? mantissa << BigInt(shift) : mantissa >> BigInt(-shift)
+  return sign * scaled
 }
 
 export function fixedToNumber(x: bigint, fracBits: number): number {
