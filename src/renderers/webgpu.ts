@@ -22,7 +22,7 @@ struct Uniforms {
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
-@group(0) @binding(1) var<storage, read> refOrbit: array<vec2<f32>>;
+@group(0) @binding(1) var<uniform> refOrbit: array<vec4<f32>, 2048>;
 
 struct VertexOut {
   @builtin(position) pos: vec4<f32>,
@@ -138,7 +138,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let limit = min(u.maxIter, u.orbitLen);
 
     for (var i: u32 = 0u; i < limit; i = i + 1u) {
-      let ref_z = refOrbit[i];
+      let packed = refOrbit[i >> 1u];
+      let ref_z = select(packed.xy, packed.zw, (i & 1u) == 1u);
       let dz_mag2 = dzx * dzx + dzy * dzy;
       if (sc > 0.0) {
         let zx = ref_z.x + dzx * sc;
@@ -246,10 +247,10 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     })
 
-    // Pre-allocate storage buffer for up to 4096 reference orbit points (vec2<f32> = 8 bytes)
+    // Pre-allocate uniform buffer for up to 4096 reference orbit points (2048 * vec4<f32> = 32KB)
     this.orbitBuffer = device.createBuffer({
-      size: 4096 * 8,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      size: 2048 * 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     })
 
     const bindGroupLayout = device.createBindGroupLayout({
@@ -262,7 +263,7 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
         {
           binding: 1,
           visibility: GPUShaderStage.FRAGMENT,
-          buffer: { type: 'read-only-storage' },
+          buffer: { type: 'uniform' },
         },
       ],
     })
