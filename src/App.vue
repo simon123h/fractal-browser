@@ -300,6 +300,7 @@ const palettes: { id: PaletteId; label: string }[] = [
 <template>
   <main class="viewport">
     <canvas
+      :key="preferredBackend"
       ref="canvasRef"
       class="canvas"
       :style="{ transform: canvasTransform }"
