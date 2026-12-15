@@ -16,6 +16,9 @@ const DEFAULT_VIEWPORT: Viewport = {
 let fracBits = 64
 let centerXFixed = numberToFixed(DEFAULT_VIEWPORT.centerX, fracBits)
 let centerYFixed = numberToFixed(DEFAULT_VIEWPORT.centerY, fracBits)
+let renderedCenterXFixed = centerXFixed
+let renderedCenterYFixed = centerYFixed
+let renderedFracBits = fracBits
 
 function ensurePrecision(scale: number) {
   const needed = Math.max(64, Math.ceil(-Math.log2(Math.max(scale, 1e-300))) + 64)
@@ -53,13 +56,15 @@ const zoomLevel = computed(() => {
 const canvasTransform = computed(() => {
   const r = renderedViewport.value
   const v = viewport.value
-  if (r.scale === v.scale && r.centerX === v.centerX && r.centerY === v.centerY) {
+  if (r.scale === v.scale && renderedCenterXFixed === centerXFixed && renderedCenterYFixed === centerYFixed) {
     return 'none'
   }
   const h = window.innerHeight || 1
   const s = r.scale / v.scale
-  const dx = ((r.centerX - v.centerX) / v.scale) * h
-  const dy = ((r.centerY - v.centerY) / v.scale) * h
+  const rCx = rescaleFixed(renderedCenterXFixed, renderedFracBits, fracBits)
+  const rCy = rescaleFixed(renderedCenterYFixed, renderedFracBits, fracBits)
+  const dx = (fixedToNumber(rCx - centerXFixed, fracBits) / v.scale) * h
+  const dy = (fixedToNumber(rCy - centerYFixed, fracBits) / v.scale) * h
   return `translate3d(${dx}px, ${dy}px, 0) scale(${s})`
 })
 
@@ -78,11 +83,17 @@ function scheduleRender() {
     renderPending = false
     isRendering = true
     const target: Viewport = { ...viewport.value }
+    const targetCx = centerXFixed
+    const targetCy = centerYFixed
+    const targetFracBits = fracBits
     if (target.scale < 1e-12) {
-      target.refOrbit = computeReferenceOrbit(centerXFixed, centerYFixed, fracBits, target.maxIter)
+      target.refOrbit = computeReferenceOrbit(targetCx, targetCy, targetFracBits, target.maxIter)
     }
     try {
       const result = await renderer.render(target)
+      renderedCenterXFixed = targetCx
+      renderedCenterYFixed = targetCy
+      renderedFracBits = targetFracBits
       renderedViewport.value = target
       stats.value = result
     } finally {
@@ -240,6 +251,9 @@ function resetView() {
   fracBits = 64
   centerXFixed = numberToFixed(DEFAULT_VIEWPORT.centerX, fracBits)
   centerYFixed = numberToFixed(DEFAULT_VIEWPORT.centerY, fracBits)
+  renderedCenterXFixed = centerXFixed
+  renderedCenterYFixed = centerYFixed
+  renderedFracBits = fracBits
   viewport.value = {
     ...DEFAULT_VIEWPORT,
     palette: viewport.value.palette,
