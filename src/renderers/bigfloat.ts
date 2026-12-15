@@ -96,6 +96,30 @@ const PROBE_OFFSETS: [number, number][] = [
   [0.25, 0],
 ]
 
+function computeReferenceOrbitF64(
+  cx: number,
+  cy: number,
+  maxIter: number,
+  offsetX = 0,
+  offsetY = 0,
+): ReferenceOrbit {
+  const data = new Float32Array(maxIter * 2)
+  let zx = 0
+  let zy = 0
+  let len = 0
+  for (let i = 0; i < maxIter; i++) {
+    data[i * 2] = zx
+    data[i * 2 + 1] = zy
+    len = i + 1
+    const zx2 = zx * zx
+    const zy2 = zy * zy
+    if (zx2 + zy2 > 4) break
+    zy = 2 * zx * zy + cy
+    zx = zx2 - zy2 + cx
+  }
+  return { data, length: len, offsetX, offsetY }
+}
+
 export function findBestReferenceOrbit(
   cx: bigint,
   cy: bigint,
@@ -103,6 +127,21 @@ export function findBestReferenceOrbit(
   scale: number,
   maxIter: number,
 ): ReferenceOrbit {
+  if (scale >= 1e-13) {
+    const cxF = fixedToNumber(cx, fracBits)
+    const cyF = fixedToNumber(cy, fracBits)
+    let best = computeReferenceOrbitF64(cxF, cyF, maxIter, 0, 0)
+    if (best.length >= maxIter) return best
+    for (const [ox, oy] of PROBE_OFFSETS) {
+      const candidate = computeReferenceOrbitF64(cxF + ox * scale, cyF + oy * scale, maxIter, ox, oy)
+      if (candidate.length > best.length) {
+        best = candidate
+        if (best.length >= maxIter) break
+      }
+    }
+    return best
+  }
+
   let best = computeReferenceOrbit(cx, cy, fracBits, maxIter, 0, 0)
   if (best.length >= maxIter) return best
 
