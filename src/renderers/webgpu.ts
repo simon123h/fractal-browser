@@ -139,10 +139,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     for (var i: u32 = 0u; i < limit; i = i + 1u) {
       let ref_z = refOrbit[i];
-      let zx = ref_z.x + dzx * sc;
-      let zy = ref_z.y + dzy * sc;
-      mag2 = zx * zx + zy * zy;
-      if (mag2 > 256.0) {
+      let dz_mag2 = dzx * dzx + dzy * dzy;
+      if (sc > 0.0) {
+        let zx = ref_z.x + dzx * sc;
+        let zy = ref_z.y + dzy * sc;
+        mag2 = zx * zx + zy * zy;
+      } else {
+        mag2 = ref_z.x * ref_z.x + ref_z.y * ref_z.y;
+      }
+      if (mag2 > 256.0 || dz_mag2 > 1e12) {
+        mag2 = max(mag2, 256.0);
         break;
       }
       let dzx2 = dzx * dzx - dzy * dzy;
