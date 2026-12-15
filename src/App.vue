@@ -91,7 +91,7 @@ function scheduleRender() {
     const targetCx = centerXFixed
     const targetCy = centerYFixed
     const targetFracBits = fracBits
-    if (target.scale < 1e-12) {
+    if (target.scale < 1e-4) {
       target.refOrbit = computeReferenceOrbit(targetCx, targetCy, targetFracBits, target.maxIter)
     }
     try {
