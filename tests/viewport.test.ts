@@ -4,6 +4,7 @@ import type { Viewport } from '../src/renderers/types'
 describe('Viewport defaults', () => {
   it('represents a valid Mandelbrot viewport', () => {
     const vp: Viewport = {
+      fractal: 'mandelbrot',
       centerX: -0.5,
       centerY: 0,
       scale: 2.6,

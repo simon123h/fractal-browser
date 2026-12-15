@@ -84,6 +84,7 @@ export class WorkerPoolMandelbrotRenderer implements MandelbrotRenderer {
           height,
           startY,
           endY,
+          fractal: viewport.fractal,
           centerX: viewport.centerX,
           centerY: viewport.centerY,
           scale: viewport.scale,

@@ -1,6 +1,14 @@
 /// <reference types="@webgpu/types" />
 import { computeReferenceOrbit, numberToFixed } from './bigfloat'
-import type { MandelbrotRenderer, PaletteId, RenderStats, Viewport } from './types'
+import type { FractalId, MandelbrotRenderer, PaletteId, RenderStats, Viewport } from './types'
+
+const FRACTAL_INDEX: Record<FractalId, number> = {
+  mandelbrot: 0,
+  'burning-ship': 1,
+  tricorn: 2,
+  julia: 3,
+  celtic: 4,
+}
 
 const PALETTE_INDEX: Record<PaletteId, number> = {
   classic: 0,
@@ -20,6 +28,10 @@ struct Uniforms {
   palette: u32,
   usePerturb: u32,
   orbitLen: u32,
+  fractal: u32,
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -188,30 +200,49 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let cx = df_add(u.centerX, df_mul_f(u.scale, uv_x));
   let cy = df_add(u.centerY, df_mul_f(u.scale, uv_y));
 
-  // Quick cardioid & period-2 bulb check (in f32, safe for interior)
-  let cx_f = cx.x + cx.y;
-  let cy_f = cy.x + cy.y;
-  let q = (cx_f - 0.25) * (cx_f - 0.25) + cy_f * cy_f;
-  if (q * (q + (cx_f - 0.25)) < 0.25 * cy_f * cy_f) {
-    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-  }
-  if ((cx_f + 1.0) * (cx_f + 1.0) + cy_f * cy_f < 0.0625) {
-    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  // Quick cardioid & period-2 bulb check (Mandelbrot only)
+  if (u.fractal == 0u) {
+    let cx_f = cx.x + cx.y;
+    let cy_f = cy.x + cy.y;
+    let q = (cx_f - 0.25) * (cx_f - 0.25) + cy_f * cy_f;
+    if (q * (q + (cx_f - 0.25)) < 0.25 * cy_f * cy_f) {
+      return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    if ((cx_f + 1.0) * (cx_f + 1.0) + cy_f * cy_f < 0.0625) {
+      return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
   }
 
-  var zx = vec2<f32>(0.0, 0.0);
-  var zy = vec2<f32>(0.0, 0.0);
+  var zx = select(vec2<f32>(0.0, 0.0), cx, u.fractal == 3u);
+  var zy = select(vec2<f32>(0.0, 0.0), cy, u.fractal == 3u);
+  let jc_x = vec2<f32>(-0.7269, 0.0);
+  let jc_y = vec2<f32>(0.1889, 0.0);
+  let add_x = select(cx, jc_x, u.fractal == 3u);
+  let add_y = select(cy, jc_y, u.fractal == 3u);
 
   for (var i: u32 = 0u; i < u.maxIter; i = i + 1u) {
-    let zx2 = df_mul(zx, zx);
-    let zy2 = df_mul(zy, zy);
+    var ax = zx;
+    var ay = zy;
+    if (u.fractal == 1u) {
+      if (ax.x < 0.0) { ax = vec2<f32>(-ax.x, -ax.y); }
+      if (ay.x < 0.0) { ay = vec2<f32>(-ay.x, -ay.y); }
+    }
+    let zx2 = df_mul(ax, ax);
+    let zy2 = df_mul(ay, ay);
     mag2 = (zx2.x + zx2.y) + (zy2.x + zy2.y);
     if (mag2 > 256.0) {
       break;
     }
-    let two_zx_zy = df_mul_f(df_mul(zx, zy), 2.0);
-    zx = df_add(df_sub(zx2, zy2), cx);
-    zy = df_add(two_zx_zy, cy);
+    var diff = df_sub(zx2, zy2);
+    if (u.fractal == 4u && diff.x < 0.0) {
+      diff = vec2<f32>(-diff.x, -diff.y);
+    }
+    var two_zx_zy = df_mul_f(df_mul(ax, ay), 2.0);
+    if (u.fractal == 2u) {
+      two_zx_zy = vec2<f32>(-two_zx_zy.x, -two_zx_zy.y);
+    }
+    zx = df_add(diff, add_x);
+    zy = df_add(two_zx_zy, add_y);
     iter = iter + 1u;
   }
 
@@ -262,7 +293,7 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
     const shaderModule = device.createShaderModule({ code: SHADER_WGSL })
 
     this.uniformBuffer = device.createBuffer({
-      size: 48, // 4x vec2<f32> (32) + 4x u32 (16)
+      size: 64, // 4x vec2<f32> (32) + 8x u32 (32)
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     })
 
@@ -378,7 +409,7 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
   async render(viewport: Viewport): Promise<RenderStats> {
     const t0 = performance.now()
 
-    const buf = new ArrayBuffer(48)
+    const buf = new ArrayBuffer(64)
     const f32 = new Float32Array(buf)
     const u32 = new Uint32Array(buf)
 
@@ -398,6 +429,7 @@ export class WebGPUMandelbrotRenderer implements MandelbrotRenderer {
     u32[9] = PALETTE_INDEX[viewport.palette]
     u32[10] = viewport.refOrbit ? 1 : 0
     u32[11] = viewport.refOrbit ? viewport.refOrbit.length : 0
+    u32[12] = FRACTAL_INDEX[viewport.fractal]
 
     this.device.queue.writeBuffer(this.uniformBuffer, 0, buf)
     if (viewport.refOrbit) {

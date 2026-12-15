@@ -1,10 +1,14 @@
 import type { ReferenceOrbit } from './bigfloat'
 
+export type FractalId = 'mandelbrot' | 'burning-ship' | 'tricorn' | 'julia' | 'celtic'
+
 export type PaletteId = 'classic' | 'inferno' | 'viridis' | 'electric' | 'grayscale'
 
 export type RendererBackend = 'webgpu' | 'workers'
 
 export interface Viewport {
+  /** Active fractal formula */
+  fractal: FractalId
   /** Real part of the center coordinate (f64 approximation for display/shallow zoom) */
   centerX: number
   /** Imaginary part of the center coordinate (f64 approximation for display/shallow zoom) */

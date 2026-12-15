@@ -1,4 +1,4 @@
-import type { PaletteId } from './types'
+import type { FractalId, PaletteId } from './types'
 
 export interface WorkerRequest {
   jobId: number
@@ -6,6 +6,7 @@ export interface WorkerRequest {
   height: number
   startY: number
   endY: number
+  fractal: FractalId
   centerX: number
   centerY: number
   scale: number
@@ -80,7 +81,7 @@ function paletteColor(t: number, palette: PaletteId): [number, number, number] {
 }
 
 self.onmessage = (e: MessageEvent<WorkerRequest>) => {
-  const { jobId, width, height, startY, endY, centerX, centerY, scale, maxIter, palette, refOrbitData, refOrbitLen } = e.data
+  const { jobId, width, height, startY, endY, fractal, centerX, centerY, scale, maxIter, palette, refOrbitData, refOrbitLen } = e.data
   const rows = endY - startY
   const pixels = new Uint8ClampedArray(width * rows * 4)
   const aspect = width / Math.max(height, 1)
@@ -141,27 +142,37 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
         continue
       }
 
-      // Quick cardioid & period-2 bulb check
-      const q = (cx - 0.25) * (cx - 0.25) + cy * cy
-      if (q * (q + (cx - 0.25)) < 0.25 * cy * cy || (cx + 1) * (cx + 1) + cy * cy < 0.0625) {
-        pixels[offset] = 0
-        pixels[offset + 1] = 0
-        pixels[offset + 2] = 0
-        pixels[offset + 3] = 255
-        offset += 4
-        continue
+      // Quick cardioid & period-2 bulb check (Mandelbrot only)
+      if (fractal === 'mandelbrot') {
+        const q = (cx - 0.25) * (cx - 0.25) + cy * cy
+        if (q * (q + (cx - 0.25)) < 0.25 * cy * cy || (cx + 1) * (cx + 1) + cy * cy < 0.0625) {
+          pixels[offset] = 0
+          pixels[offset + 1] = 0
+          pixels[offset + 2] = 0
+          pixels[offset + 3] = 255
+          offset += 4
+          continue
+        }
       }
 
-      let zx = 0
-      let zy = 0
+      let zx = fractal === 'julia' ? cx : 0
+      let zy = fractal === 'julia' ? cy : 0
+      const addX = fractal === 'julia' ? -0.7269 : cx
+      const addY = fractal === 'julia' ? 0.1889 : cy
 
       while (iter < maxIter) {
-        const zx2 = zx * zx
-        const zy2 = zy * zy
+        const ax = fractal === 'burning-ship' ? Math.abs(zx) : zx
+        const ay = fractal === 'burning-ship' ? Math.abs(zy) : zy
+        const zx2 = ax * ax
+        const zy2 = ay * ay
         mag2 = zx2 + zy2
         if (mag2 > 256) break
-        zy = 2 * zx * zy + cy
-        zx = zx2 - zy2 + cx
+        let diff = zx2 - zy2
+        if (fractal === 'celtic') diff = Math.abs(diff)
+        let twoZxZy = 2 * ax * ay
+        if (fractal === 'tricorn') twoZxZy = -twoZxZy
+        zx = diff + addX
+        zy = twoZxZy + addY
         iter++
       }
 

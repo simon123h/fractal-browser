@@ -1,11 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { findBestReferenceOrbit, fixedToNumber, numberToFixed, rescaleFixed } from './renderers/bigfloat'
-import type { MandelbrotRenderer, PaletteId, RenderStats, RendererBackend, Viewport } from './renderers/types'
+import type { FractalId, MandelbrotRenderer, PaletteId, RenderStats, RendererBackend, Viewport } from './renderers/types'
 import { WebGPUMandelbrotRenderer } from './renderers/webgpu'
 import { WorkerPoolMandelbrotRenderer } from './renderers/workerPool'
 
+const FRACTAL_DEFAULTS: Record<FractalId, { centerX: number; centerY: number; scale: number }> = {
+  mandelbrot: { centerX: -0.5, centerY: 0, scale: 2.6 },
+  'burning-ship': { centerX: -0.4, centerY: -0.5, scale: 3.2 },
+  tricorn: { centerX: -0.2, centerY: 0, scale: 3.0 },
+  julia: { centerX: 0, centerY: 0, scale: 3.0 },
+  celtic: { centerX: -0.4, centerY: 0, scale: 3.0 },
+}
+
 const DEFAULT_VIEWPORT: Viewport = {
+  fractal: 'mandelbrot',
   centerX: -0.5,
   centerY: 0,
   scale: 2.6,
@@ -91,7 +100,7 @@ function scheduleRender() {
     const targetCx = centerXFixed
     const targetCy = centerYFixed
     const targetFracBits = fracBits
-    if (target.scale < 1e-4) {
+    if (target.fractal === 'mandelbrot' && target.scale < 1e-4) {
       target.refOrbit = findBestReferenceOrbit(targetCx, targetCy, targetFracBits, target.scale, target.maxIter)
     }
     try {
@@ -254,18 +263,26 @@ function onDblClick(e: MouseEvent) {
 }
 
 function resetView() {
+  const def = FRACTAL_DEFAULTS[viewport.value.fractal]
   fracBits = 64
-  centerXFixed = numberToFixed(DEFAULT_VIEWPORT.centerX, fracBits)
-  centerYFixed = numberToFixed(DEFAULT_VIEWPORT.centerY, fracBits)
+  centerXFixed = numberToFixed(def.centerX, fracBits)
+  centerYFixed = numberToFixed(def.centerY, fracBits)
   renderedCenterXFixed = centerXFixed
   renderedCenterYFixed = centerYFixed
   renderedFracBits = fracBits
   viewport.value = {
     ...DEFAULT_VIEWPORT,
+    ...def,
+    fractal: viewport.value.fractal,
     palette: viewport.value.palette,
   }
   scheduleRender()
 }
+
+watch(
+  () => viewport.value.fractal,
+  () => resetView(),
+)
 
 watch(
   () => [viewport.value.maxIter, viewport.value.palette],
@@ -287,6 +304,14 @@ onUnmounted(() => {
   if (zoomAnimId !== null) cancelAnimationFrame(zoomAnimId)
   renderer?.destroy()
 })
+
+const fractals: { id: FractalId; label: string }[] = [
+  { id: 'mandelbrot', label: 'Mandelbrot' },
+  { id: 'burning-ship', label: 'Burning Ship' },
+  { id: 'tricorn', label: 'Tricorn' },
+  { id: 'julia', label: 'Julia Set' },
+  { id: 'celtic', label: 'Celtic' },
+]
 
 const palettes: { id: PaletteId; label: string }[] = [
   { id: 'classic', label: 'Classic' },
@@ -338,6 +363,13 @@ const palettes: { id: PaletteId; label: string }[] = [
           <span>Center</span>
           <span class="mono">{{ viewport.centerX.toFixed(6) }}, {{ viewport.centerY.toFixed(6) }}i</span>
         </div>
+
+        <label class="control">
+          <span>Fractal</span>
+          <select v-model="viewport.fractal">
+            <option v-for="f in fractals" :key="f.id" :value="f.id">{{ f.label }}</option>
+          </select>
+        </label>
 
         <label class="control">
           <span>Palette</span>
