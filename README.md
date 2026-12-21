@@ -4,6 +4,8 @@
 
 Real-time, infinitely zoomable fractal explorer running entirely in the browser, written in TypeScript with a Vue 3 front end.
 
+**Live demo:** <https://simon123h.github.io/fractal-browser/>
+
 ## Rendering
 
 - **WebGPU (primary):** Full-screen WGSL fragment shader with emulated double-float (`f32×2`) arithmetic for deep zooms (~10¹⁴×) at full GPU speed.
