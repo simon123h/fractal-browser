@@ -1,5 +1,7 @@
 # Fractal Browser
 
+[![CI](https://github.com/simon123h/fractal-browser/actions/workflows/ci.yml/badge.svg)](https://github.com/simon123h/fractal-browser/actions/workflows/ci.yml)
+
 Real-time, infinitely zoomable fractal explorer running entirely in the browser, written in TypeScript with a Vue 3 front end.
 
 ## Rendering
