@@ -43,7 +43,11 @@ const canvasRef = ref<HTMLCanvasElement | null>(null)
 const viewport = ref<Viewport>({ ...DEFAULT_VIEWPORT })
 const renderedViewport = ref<Viewport>({ ...DEFAULT_VIEWPORT })
 const autoIter = ref(true)
-const hudOpen = ref(true)
+const hudOpen = ref(
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? !window.matchMedia('(max-width: 640px), (max-height: 500px)').matches
+    : true,
+)
 const isComputing = ref(false)
 const webgpuSupported = ref(false)
 const preferredBackend = ref<RendererBackend>('webgpu')
@@ -156,40 +160,70 @@ function handleResize() {
 }
 
 // Pan & Zoom state
-let isDragging = false
-let lastX = 0
-let lastY = 0
+const activePointers = new Map<number, { x: number; y: number }>()
 
-function onPointerDown(e: PointerEvent) {
-  if (e.button !== 0) return
-  isDragging = true
-  lastX = e.clientX
-  lastY = e.clientY
-  ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
-}
-
-function onPointerMove(e: PointerEvent) {
-  if (!isDragging) return
-  const dx = e.clientX - lastX
-  const dy = e.clientY - lastY
-  lastX = e.clientX
-  lastY = e.clientY
-
-  const h = window.innerHeight || 1
+function panBy(dx: number, dy: number) {
+  const rect = canvasRef.value?.getBoundingClientRect()
+  const h = rect?.height || window.innerHeight || 1
   const worldPerPx = viewport.value.scale / h
-  const deltaX = dx * worldPerPx
-  const deltaY = dy * worldPerPx
-  centerXFixed -= numberToFixed(deltaX, fracBits)
-  centerYFixed -= numberToFixed(deltaY, fracBits)
+  centerXFixed -= numberToFixed(dx * worldPerPx, fracBits)
+  centerYFixed -= numberToFixed(dy * worldPerPx, fracBits)
   viewport.value.centerX = fixedToNumber(centerXFixed, fracBits)
   viewport.value.centerY = fixedToNumber(centerYFixed, fracBits)
   scheduleRender()
 }
 
+function onPointerDown(e: PointerEvent) {
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
+  if (activePointers.size >= 2 && zoomAnimId !== null) {
+    cancelAnimationFrame(zoomAnimId)
+    zoomAnimId = null
+    pendingZoomLog = 0
+  }
+}
+
+function onPointerMove(e: PointerEvent) {
+  const prev = activePointers.get(e.pointerId)
+  if (!prev) return
+
+  if (activePointers.size === 1) {
+    const dx = e.clientX - prev.x
+    const dy = e.clientY - prev.y
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    panBy(dx, dy)
+    return
+  }
+
+  const entries = Array.from(activePointers.entries())
+  const [, p1] = entries[0]!
+  const [, p2] = entries[1]!
+  const prevMidX = (p1.x + p2.x) / 2
+  const prevMidY = (p1.y + p2.y) / 2
+  const prevDist = Math.hypot(p2.x - p1.x, p2.y - p1.y)
+
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+
+  const n1 = activePointers.get(entries[0]![0])!
+  const n2 = activePointers.get(entries[1]![0])!
+  const newMidX = (n1.x + n2.x) / 2
+  const newMidY = (n1.y + n2.y) / 2
+  const newDist = Math.hypot(n2.x - n1.x, n2.y - n1.y)
+
+  panBy(newMidX - prevMidX, newMidY - prevMidY)
+  if (prevDist > 0 && newDist > 0) {
+    zoomAt(newMidX, newMidY, prevDist / newDist)
+  }
+}
+
 function onPointerUp(e: PointerEvent) {
-  if (!isDragging) return
-  isDragging = false
-  ;(e.target as HTMLElement).releasePointerCapture(e.pointerId)
+  if (!activePointers.has(e.pointerId)) return
+  activePointers.delete(e.pointerId)
+  const target = e.target as HTMLElement
+  if (target.hasPointerCapture?.(e.pointerId)) {
+    target.releasePointerCapture(e.pointerId)
+  }
 }
 
 function zoomAt(clientX: number, clientY: number, factor: number) {
@@ -348,12 +382,22 @@ const palettes: { id: PaletteId; label: string }[] = [
       <div class="hud-header">
         <div class="title-row">
           <span class="title">Mandelbrot</span>
-          <span class="status-badge" :class="{ computing: isComputing }">
-            <span class="status-dot" />
-            {{ isComputing ? 'Computing' : 'Ready' }}
-          </span>
+          <span
+            class="status-dot"
+            :class="{ computing: isComputing }"
+            role="status"
+            :aria-label="isComputing ? 'Computing' : 'Ready'"
+            :title="isComputing ? 'Computing' : 'Ready'"
+          />
         </div>
-        <button class="icon-btn" @click="hudOpen = !hudOpen" :title="hudOpen ? 'Collapse' : 'Expand'">
+        <button
+          class="icon-btn"
+          type="button"
+          @click="hudOpen = !hudOpen"
+          :aria-label="hudOpen ? 'Collapse settings' : 'Expand settings'"
+          :aria-expanded="hudOpen"
+          :title="hudOpen ? 'Collapse' : 'Expand'"
+        >
           {{ hudOpen ? '−' : '+' }}
         </button>
       </div>
@@ -413,7 +457,7 @@ const palettes: { id: PaletteId; label: string }[] = [
           <button class="btn" @click="resetView">Reset View</button>
         </div>
 
-        <p class="hint">Drag to pan · Scroll or double-click to zoom</p>
+        <p class="hint">Drag to pan · Scroll, pinch, or double-click to zoom</p>
       </div>
     </aside>
   </main>
@@ -434,6 +478,8 @@ const palettes: { id: PaletteId; label: string }[] = [
   height: 100%;
   cursor: grab;
   touch-action: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   transform-origin: center center;
   will-change: transform;
 }
@@ -444,9 +490,11 @@ const palettes: { id: PaletteId; label: string }[] = [
 
 .hud {
   position: fixed;
-  top: 16px;
-  right: 16px;
-  width: 280px;
+  top: max(16px, env(safe-area-inset-top, 0px));
+  right: max(16px, env(safe-area-inset-right, 0px));
+  width: min(280px, calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
   padding: 12px 14px;
   border-radius: 12px;
   background: rgba(15, 17, 24, 0.78);
@@ -460,6 +508,7 @@ const palettes: { id: PaletteId; label: string }[] = [
 
 .hud.collapsed {
   width: auto;
+  overflow: visible;
 }
 
 .hud-header {
@@ -480,30 +529,19 @@ const palettes: { id: PaletteId; label: string }[] = [
   gap: 8px;
 }
 
-.status-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: #8fe3a8;
-  background: rgba(143, 227, 168, 0.12);
-  padding: 2px 7px;
-  border-radius: 999px;
-}
-
-.status-badge.computing {
-  color: #ffd166;
-  background: rgba(255, 209, 102, 0.14);
-}
-
 .status-dot {
-  width: 6px;
-  height: 6px;
+  display: inline-block;
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: currentColor;
+  background: #8fe3a8;
+  box-shadow: 0 0 6px rgba(143, 227, 168, 0.5);
 }
 
-.status-badge.computing .status-dot {
+.status-dot.computing {
+  background: #ffd166;
+  box-shadow: 0 0 6px rgba(255, 209, 102, 0.6);
   animation: pulse 0.9s ease-in-out infinite;
 }
 
@@ -513,6 +551,7 @@ const palettes: { id: PaletteId; label: string }[] = [
 }
 
 .icon-btn {
+  position: relative;
   background: rgba(255, 255, 255, 0.1);
   border: none;
   color: inherit;
@@ -522,6 +561,37 @@ const palettes: { id: PaletteId; label: string }[] = [
   cursor: pointer;
   font-size: 15px;
   line-height: 1;
+}
+
+@media (pointer: coarse) {
+  .hud {
+    top: max(12px, env(safe-area-inset-top, 0px));
+    right: max(12px, env(safe-area-inset-right, 0px));
+  }
+
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .icon-btn::after {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
+
+  .control select {
+    min-height: 40px;
+    font-size: 16px;
+  }
+
+  .checkbox-row {
+    min-height: 36px;
+  }
+
+  .btn {
+    min-height: 44px;
+  }
 }
 
 .hud-body {
