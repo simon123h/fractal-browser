@@ -77,7 +77,7 @@ const canvasTransform = computed(() => {
   if (r.scale === v.scale && renderedCenterXFixed === centerXFixed && renderedCenterYFixed === centerYFixed) {
     return 'none'
   }
-  const h = window.innerHeight || 1
+  const h = canvasRef.value?.parentElement?.clientHeight || window.innerHeight || 1
   const s = r.scale / v.scale
   const rCx = rescaleFixed(renderedCenterXFixed, renderedFracBits, fracBits)
   const rCy = rescaleFixed(renderedCenterYFixed, renderedFracBits, fracBits)
@@ -163,7 +163,7 @@ function handleResize() {
 const activePointers = new Map<number, { x: number; y: number }>()
 
 function panBy(dx: number, dy: number) {
-  const rect = canvasRef.value?.getBoundingClientRect()
+  const rect = canvasRef.value?.parentElement?.getBoundingClientRect()
   const h = rect?.height || window.innerHeight || 1
   const worldPerPx = viewport.value.scale / h
   centerXFixed -= numberToFixed(dx * worldPerPx, fracBits)
@@ -227,7 +227,7 @@ function onPointerUp(e: PointerEvent) {
 }
 
 function zoomAt(clientX: number, clientY: number, factor: number) {
-  const rect = canvasRef.value?.getBoundingClientRect()
+  const rect = canvasRef.value?.parentElement?.getBoundingClientRect()
   const left = rect?.left ?? 0
   const top = rect?.top ?? 0
   const w = rect?.width || window.innerWidth || 1

@@ -92,6 +92,8 @@ export class WorkerPoolMandelbrotRenderer implements MandelbrotRenderer {
           palette: viewport.palette,
           refOrbitData: viewport.refOrbit?.data,
           refOrbitLen: viewport.refOrbit?.length,
+          refOrbitOffsetX: viewport.refOrbit?.offsetX,
+          refOrbitOffsetY: viewport.refOrbit?.offsetY,
         }
         worker.postMessage(req)
       }

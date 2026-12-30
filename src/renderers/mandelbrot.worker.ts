@@ -14,6 +14,8 @@ export interface WorkerRequest {
   palette: PaletteId
   refOrbitData?: Float32Array
   refOrbitLen?: number
+  refOrbitOffsetX?: number
+  refOrbitOffsetY?: number
 }
 
 export interface WorkerResponse {
@@ -81,7 +83,23 @@ function paletteColor(t: number, palette: PaletteId): [number, number, number] {
 }
 
 self.onmessage = (e: MessageEvent<WorkerRequest>) => {
-  const { jobId, width, height, startY, endY, fractal, centerX, centerY, scale, maxIter, palette, refOrbitData, refOrbitLen } = e.data
+  const {
+    jobId,
+    width,
+    height,
+    startY,
+    endY,
+    fractal,
+    centerX,
+    centerY,
+    scale,
+    maxIter,
+    palette,
+    refOrbitData,
+    refOrbitLen,
+    refOrbitOffsetX = 0,
+    refOrbitOffsetY = 0,
+  } = e.data
   const rows = endY - startY
   const pixels = new Uint8ClampedArray(width * rows * 4)
   const aspect = width / Math.max(height, 1)
@@ -99,8 +117,8 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
       let mag2 = 0
 
       if (usePerturb && refOrbitData && refOrbitLen) {
-        const dcx = uvX
-        const dcy = uvY
+        const dcx = uvX - refOrbitOffsetX
+        const dcy = uvY - refOrbitOffsetY
         let dzx = 0
         let dzy = 0
         const limit = Math.min(maxIter, refOrbitLen)
